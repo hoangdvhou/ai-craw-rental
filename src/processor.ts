@@ -9,6 +9,8 @@ export class ExcelProcessor {
 
     // Fuzzy mapping for columns
     private readonly columnMap: Record<string, keyof RoomRecord | 'ignore'> = {
+        // Match specific labels before the generic substring.
+        'loại phòng': 'loai_phong',
         'phòng': 'so_phong',
         'số phòng': 'so_phong',
         'mã phòng': 'so_phong',
@@ -19,7 +21,6 @@ export class ExcelProcessor {
         'tiền thuê': 'gia_tien',
         'trạng thái': 'trang_thai',
         'tình trạng': 'trang_thai',
-        'loại phòng': 'loai_phong',
         'ảnh': 'link_anh',
         'link ảnh': 'link_anh',
         'hình ảnh': 'link_anh',
@@ -76,17 +77,19 @@ export class ExcelProcessor {
             sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
                 if (row.hidden) return;
 
-                // Skip rows before the header (heuristic: if row number is <= header row?)
-                // Actually the map uses column indices, so any row *could* be data.
-                // But usually data is below header.
-                // For simplicity, we just try to parse every row. if it looks like a header, ignore it.
-
                 if (this.isHeaderRow(row)) return;
 
-                // Check Section Header
-                if (this.isSectionHeader(row)) {
+                // Address-first records may also start with a street number.
+                const hasRoomAndPrice = rowHasValue('so_phong') && rowHasValue('gia_tien');
+                function rowHasValue(field: keyof RoomRecord): boolean {
+                    for (const [column, key] of headerMap) {
+                        const cell = row.getCell(column);
+                        if (key === field && cell.master === cell && cell.text.trim()) return true;
+                    }
+                    return false;
+                }
+                if (!hasRoomAndPrice && this.isSectionHeader(row)) {
                     this.currentAddress = this.extractAddress(row);
-                    console.log(`[DEBUG] Found Address: ${this.currentAddress}`);
                     return;
                 }
 
@@ -295,26 +298,18 @@ export class ExcelProcessor {
 
     private cleanPrice(val: any): number {
         if (!val) return 0;
-        const str = String(val).toLowerCase().replace(/,/g, '').replace(/\./g, ''); // Remove commas/dots first? CAREFUL with decimals.
-        // Heuristic: "5.5 tr" -> 5500000
-        // If raw is 5500000 (number) -> 5500000
-
         if (typeof val === 'number') return val;
-
-        let numStr = String(val).toLowerCase();
-        let multiplier = 1;
-
-        if (numStr.includes('tr')) {
-            multiplier = 1000000;
-            numStr = numStr.replace('tr', '').trim();
+        const text = String(val).toLowerCase().trim()
+            .replace(/\s*(?:vnd|vnđ|đ|₫)$/u, '').trim();
+        const millions = text.match(/^(\d+(?:[.,]\d+)?)\s*(?:tr|triệu)$/u);
+        if (millions) return Math.round(Number(millions[1].replace(',', '.')) * 1_000_000);
+        if (/^\d{1,3}([.,])\d{3}(?:\1\d{3})*$/.test(text)) {
+            return Number(text.replace(/[.,]/g, ''));
         }
 
-        // Remove non-numeric except dot
-        const clean = numStr.replace(/[^0-9.]/g, '');
-        const num = parseFloat(clean);
-
-        if (isNaN(num)) return 0;
-        return num * multiplier;
+        // Preserve the legacy fallback for free-form descriptions.
+        const num = parseFloat(text.replace(/[^0-9.]/g, ''));
+        return isNaN(num) ? 0 : num * (text.includes('tr') ? 1_000_000 : 1);
     }
 
     private generateId(raw: string): string {
@@ -325,7 +320,7 @@ export class ExcelProcessor {
     private getRowValues(row: ExcelJS.Row): any[] {
         const values: any[] = [];
         row.eachCell({ includeEmpty: false }, (cell) => {
-            values.push(cell.value);
+            if (cell.master === cell) values.push(cell.value);
         });
         return values;
     }
